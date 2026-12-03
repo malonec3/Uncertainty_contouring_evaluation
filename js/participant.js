@@ -14,6 +14,7 @@ import { rleEncode, rleDecode } from './rle.js';
 import { maskToPatientContours } from './contour.js';
 import { makePracticeCase, dice2 } from './practice.js';
 import { ROLE_LABELS, planBlocks as blocksOf } from './allocation.js';
+window.__appStarted = true; // checked by the start-up guard in the HTML page
 
 const app = document.getElementById('app');
 const S = {};
@@ -262,7 +263,8 @@ async function nextCase() {
 }
 
 function makeDisplay(trial) {
-  const params = { threshold: S.cfg.threshold, heatmapMin: S.cfg.heatmap_min, redgreenAgree: S.cfg.redgreen_agreement ?? 0.5 };
+  const sp = (S.cfg.structure_params || [])[trial.structure_index] || {};   // thresholds set per structure in admin
+  const params = { threshold: sp.threshold ?? S.cfg.threshold, heatmapMin: S.cfg.heatmap_min, redgreenAgree: sp.redgreen_agreement ?? S.cfg.redgreen_agreement ?? 0.5 };
   if (S.cfg.redgreen_threshold_mm) params.redgreenMm = S.cfg.redgreen_threshold_mm;
   const st = S.case.structures[trial.structure_index];
   const s = st && st.students.get(trial.student_id);

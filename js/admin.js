@@ -8,6 +8,7 @@ import { AnchoredUncertainty } from './uncertainty.js';
 import { createDisplay, MODES, MODE_IDS } from './displays.js';
 import { SliceEditor, buildToolbar, buildSliceSlider } from './viewer.js';
 import { STRATA } from './allocation.js';
+window.__appStarted = true; // checked by the start-up guard in the HTML page
 
 const root = document.getElementById('admin');
 const A = { slots: [], activeSlot: 0, reviewSi: 0 };
@@ -294,8 +295,7 @@ async function recomputeStructure(si) {
 function renderReview() {
   const c = A.case, g = c.grid, si = A.reviewSi, st = c.structures[si], B = A.baselines[si];
   const qd = quantiles(B.map((b) => b.dsc)), qs = quantiles(B.map((b) => b.sdsc[2])), qh = quantiles(B.map((b) => b.hd95));
-  A.rg = A.rg ?? DEFAULT_STUDY_CONFIG.redgreen_agreement;
-  A.band = A.band ?? DEFAULT_STUDY_CONFIG.threshold;
+  const T = thrOf(si);
   const agree = A.unc[si].agreement;
   $('#reviewCard').innerHTML = `<div class="card"><h2 style="margin-top:0">C · Review</h2>
     <div class="kv"><b>Cropped grid</b><span>${g.nx} × ${g.ny} × ${g.nz} voxels, ${f2(g.dx)} × ${f2(g.dy)} × ${f2(g.dz)} mm</span>
@@ -319,8 +319,8 @@ function renderReview() {
     <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
       <label>Display <select id="pmode">${MODE_IDS.map((m) => `<option value="${m}" ${A.pmode === m ? 'selected' : ''}>${MODES[m].label}</option>`).join('')}</select></label>
       <label>Contour <select id="pstud">${st.students.map((s, i) => (A.flags[si][i].eligible ? `<option value="${i}" ${A.pstud === i ? 'selected' : ''}>#${i + 1} ${esc(s.sourceName)}</option>` : '')).join('')}</select></label>
-      <label title="Band = phat >= threshold; 0.10 is the central 80% interval for the true boundary">Band threshold <input type="range" id="pthr" min="0.02" max="0.45" step="0.01" value="${A.band}"> <span id="pthrv"></span></label>
-      <label title="Red where fewer than this share of all contours agree with the reference within 2 mm">Red/green: red below <input type="range" id="prg" min="0.1" max="0.9" step="0.05" value="${A.rg}"> <span id="prgv"></span></label>
+      <label title="Band = phat >= threshold; 0.10 is the central 80% interval for the true boundary">${esc(st.name)} band threshold <input type="range" id="pthr" min="0.02" max="0.45" step="0.01" value="${T.band}"> <span id="pthrv"></span></label>
+      <label title="Red where fewer than this share of all contours agree with the reference within 2 mm">${esc(st.name)} red/green: red below <input type="range" id="prg" min="0.1" max="0.9" step="0.05" value="${T.rg}"> <span id="prgv"></span></label>
       <label class="check" style="display:flex"><input type="checkbox" id="ploo" ${A.loo ? 'checked' : ''}> Leave-one-out</label>
       <label class="check" style="display:flex"><input type="checkbox" id="pref" ${A.pref === false ? '' : 'checked'}> Show reference (admin only)</label>
     </div>
@@ -344,7 +344,7 @@ function renderReview() {
   });
   const lab = () => { $('#pthrv').textContent = (+$('#pthr').value).toFixed(2); $('#prgv').textContent = `${Math.round(100 * +$('#prg').value)}% agreement`; };
   ['#pthr', '#prg'].forEach((id) => $(id).addEventListener('input', () => {
-    A.band = +$('#pthr').value; A.rg = +$('#prg').value; lab();
+    T.band = +$('#pthr').value; T.rg = +$('#prg').value; lab();
     clearTimeout(A._thrT); A._thrT = setTimeout(() => { refreshPreview(); syncPublish(); }, 200);
   }));
   lab();
@@ -359,7 +359,8 @@ function refreshPreview() {
   const i = +sel.value;
   const data = A.unc[si].perStudent.get(i);
   const au = new AnchoredUncertainty(c.grid, st.students[i].mask, data);
-  const disp = createDisplay($('#pmode').value, au, { threshold: A.band, redgreenAgree: A.rg });
+  const T = thrOf(si);
+  const disp = createDisplay($('#pmode').value, au, { threshold: T.band, redgreenAgree: T.rg });
   const k = A.editor ? A.editor.k : undefined;
   dropEditor();
   A.editor = new SliceEditor($('#ped'), {
@@ -368,14 +369,23 @@ function refreshPreview() {
   });
   buildToolbar($('#ptb'), A.editor);
   buildSliceSlider($('#psl'), A.editor);
-  // red fraction (all structures) and informativeness for this structure
+  // red fraction and informativeness for this structure
   let red = 0, tot = 0;
-  A.unc.forEach((u) => { for (const d of u.perStudent.values()) for (const v of d.agree) { tot++; if (v < A.rg) red++; } });
+  for (const d of A.unc[si].perStudent.values()) for (const v of d.agree) { tot++; if (v < T.rg) red++; }
   const aucs = [...A.unc[si].agreement.values()].map((a) => a.auc);
   const q = quantiles(aucs);
-  $('#redstat').textContent = `Red/green (red where < ${Math.round(100 * A.rg)}% of contours agree within 2 mm): ${tot ? Math.round((100 * red) / tot) : 0}% of all eligible contour length would be red. `
+  $('#redstat').textContent = `${st.name} red/green (red where < ${Math.round(100 * T.rg)}% of contours agree within 2 mm): ${tot ? Math.round((100 * red) / tot) : 0}% of the eligible contour length would be red. `
     + `${st.name}: agreement of all contours with the reference (mean surface Dice 2 mm) ${data.overall2 ? Math.round(100 * data.overall2[0]) : '–'}% (not shown to participants). `
     + `${st.name}: uncertainty–error agreement (AUC) median ${q ? q.med.toFixed(2) : '–'} [${q ? `${q.min.toFixed(2)}–${q.max.toFixed(2)}` : ''}], pool ${A.unc[si].poolIdx.length} contours.`;
+}
+
+// Thresholds are set per structure (remembered by reference ROI, so they survive a rebuild).
+function thrOf(si) {
+  const st = A.case && A.case.structures[si];
+  if (!st) return { band: DEFAULT_STUDY_CONFIG.threshold, rg: DEFAULT_STUDY_CONFIG.redgreen_agreement };
+  A.thr = A.thr || {};
+  const key = st.refName || st.name;
+  return (A.thr[key] = A.thr[key] || { band: DEFAULT_STUDY_CONFIG.threshold, rg: DEFAULT_STUDY_CONFIG.redgreen_agreement });
 }
 
 // ------------------------------------------------------------------ D. publish
@@ -395,8 +405,13 @@ function renderPublish() {
           <option value="per_participant">One display per participant for all contours</option></select>
         <div class="hint" id="assignhint"></div></div>
       <div>
-        <div class="form-row"><label>Band threshold <span class="muted">(0.10 = 80% interval for the true boundary)</span></label><input type="number" id="thr" value="${A.band ?? d.threshold}" min="0.02" max="0.45" step="0.01"></div>
-        <div class="form-row"><label>Red/green: red where fewer than this share of contours agree within 2 mm</label><input type="number" id="rgthr" value="${A.rg ?? d.redgreen_agreement}" min="0.05" max="0.95" step="0.05"></div>
+        <div class="form-row"><label>Thresholds per structure <span class="muted">(also set by the preview sliders in C)</span></label>
+          <table class="data" id="thrtab"><thead><tr><th>Structure</th><th class="num">Band threshold</th><th class="num">Red/green: red below</th></tr></thead>
+          <tbody>${A.case.structures.map((st, si) => `<tr><td>${esc(st.name)}</td>
+            <td class="num"><input type="number" data-thr="band" data-si="${si}" value="${thrOf(si).band}" min="0.02" max="0.45" step="0.01" style="width:5.5em"></td>
+            <td class="num"><input type="number" data-thr="rg" data-si="${si}" value="${thrOf(si).rg}" min="0.05" max="0.95" step="0.05" style="width:5.5em"></td></tr>`).join('')}</tbody></table>
+          <div class="hint">Band 0.10 = the band covers the central 80% interval for the true boundary (lower = wider band).
+            Red/green 0.50 = red where fewer than half of all contours agree within 2 mm (higher = more red).</div></div>
         <div class="form-row"><label>Heat-map transparency cut-off</label><input type="number" id="hmin" value="${d.heatmap_min}" min="0" max="0.5" step="0.01"></div>
         <div class="form-row"><label>APL tolerance (mm) for the main APL column</label><select id="apltol">${[0, 1, 2, 3].map((t) => `<option ${t === d.apl_tolerance_mm ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
       </div>
@@ -431,12 +446,18 @@ function renderPublish() {
   $('#assign').addEventListener('change', hint);
   root.querySelectorAll('[data-mode]').forEach((c) => c.addEventListener('change', hint));
   hint();
+  root.querySelectorAll('[data-thr]').forEach((inp) => inp.addEventListener('change', () => {
+    const v = +inp.value, si = +inp.dataset.si;
+    const [lo, hi] = inp.dataset.thr === 'band' ? [0.02, 0.45] : [0.05, 0.95];
+    if (!(v >= lo && v <= hi)) { syncPublish(); return; }
+    thrOf(si)[inp.dataset.thr] = v;
+    if (si === A.reviewSi) renderReview();
+  }));
   $('#pub').onclick = () => publish();
 }
 
 function syncPublish() {
-  const t = $('#thr'); if (t) t.value = A.band;
-  const r = $('#rgthr'); if (r) r.value = A.rg;
+  root.querySelectorAll('[data-thr]').forEach((inp) => { inp.value = thrOf(+inp.dataset.si)[inp.dataset.thr]; });
   const l = $('#loo'); if (l) l.checked = A.loo;
 }
 
@@ -447,8 +468,10 @@ function readConfig() {
     display_modes: [...root.querySelectorAll('[data-mode]')].filter((c) => c.checked).map((c) => c.dataset.mode),
     contours_per_structure: Math.max(1, +$('#cps').value || 1),
     display_assignment: $('#assign').value,
-    threshold: +$('#thr').value,
-    redgreen_agreement: +$('#rgthr').value,
+    // per structure (structure_params[i]); the top-level values are the first structure's, for older readers
+    structure_params: A.case.structures.map((_, si) => ({ threshold: thrOf(si).band, redgreen_agreement: thrOf(si).rg })),
+    threshold: thrOf(0).band,
+    redgreen_agreement: thrOf(0).rg,
     heatmap_min: +$('#hmin').value,
     apl_tolerance_mm: +$('#apltol').value,
     leave_one_out: A.loo,
